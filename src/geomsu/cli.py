@@ -13,7 +13,8 @@ EXAMPLE = '''title = "Reject negative amounts"
 details = "parse_amount('-3') should raise ValueError. Everything else stays as it is."
 
 # Files the worker may not change. The desk restores them before checking.
-protect = ["tests/", "conftest.py", "pyproject.toml"]
+# A file that does not exist yet can be listed too: then nobody can add it.
+protect = ["tests/", "conftest.py", "pytest.ini", "pyproject.toml"]
 
 # How many times a worker may hand in work (default 5).
 attempts = 5
@@ -98,6 +99,10 @@ def run(a) -> int:
         print("Checking the contract on the starting commit...")
         t = b.post(c)
         print(f"Posted task {t['id']}: {t['title']}\nStarting commit {t['base'][:12]}, contract {t['contract_sha256'][:12]}")
+        print("These fail now and must pass later. Look at the reasons: a file you forgot to commit also makes a check fail.")
+        for c in t["failing_now"]:
+            print(f"  {c['name']}" + (f" ({c['note']})" if c["note"] else ""))
+            print("\n".join("        " + x for x in [x for x in c["output"].splitlines() if x.strip()][-3:] or ["(no output)"]))
     elif a.cmd == "list":
         for t in b.tasks():
             print(f"{t['id']:>4}  {t['state']:<10}  {t['title']}" + (f"  ({t['worker']})" if t.get("worker") else ""))

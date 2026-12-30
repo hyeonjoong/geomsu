@@ -19,11 +19,13 @@ def load(path) -> dict:
     """Read a TOML contract. Attached files are stored inside it, so later edits do not matter."""
     path = Path(path)
     try:
-        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        raw = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as e:
         raise ContractError(f"{path}: {e}") from e
     c = normalize(raw)
     if raw.get("attach"):
+        if not isinstance(raw["attach"], str):
+            raise ContractError("attach must be the path of a folder.")
         c["attach"] = _attach(path.parent / raw["attach"])
     return c
 

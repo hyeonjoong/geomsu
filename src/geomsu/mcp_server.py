@@ -49,7 +49,8 @@ def build(repo, owner: bool = False):
 
     @app.tool()
     def submit_work(task: int, token: str, commit: str, summary: str = "") -> dict[str, Any]:
-        """Hand in a commit for inspection. Uses one attempt. Can take as long as the checks take."""
+        """Hand in a commit for inspection. Uses one attempt. Can take as long as the checks take.
+        Give the full hash (git rev-parse HEAD in your worktree). The word HEAD would mean the desk's own folder."""
         return safe(board.submit, task, token, commit, summary)
 
     @app.tool()
@@ -63,7 +64,9 @@ def build(repo, owner: bool = False):
             """Post a task. The checks run on the starting commit first, and the post is refused if they cannot tell undone from done.
             Example: {"title": "Reject negative amounts", "protect": ["tests/"], "check": [{"name": "new test", "run": "pytest -q tests/test_neg.py"},
             {"name": "old tests", "run": "pytest -q", "before": "passes"}]}"""
-            return safe(lambda: board.post(ct.normalize({k: v for k, v in contract.items() if k != "attach"}), by="mcp"))
+            if contract.get("attach"):
+                return {"refused": "attach does not work over MCP. Post this contract with: geomsu post FILE"}
+            return safe(lambda: board.post(ct.normalize(contract), by="mcp"))
 
         @app.tool()
         def read_receipts(task: int) -> dict[str, Any]:

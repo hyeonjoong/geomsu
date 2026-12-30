@@ -101,7 +101,10 @@ class Board:
         with self._write() as db:
             tid = db.execute("insert into task(contract, sha, base, posted, by, state) values (?,?,?,?,?,'open')",
                              (canon(contract), digest(contract), base, time.time(), by)).lastrowid
-        return self.show(tid)
+        # The reason matters: a test that is missing from the commit fails too, and nobody could ever make it pass.
+        failing = [{"name": c["name"], "output": got["output"][-600:], "note": got["note"]}
+                   for c, got in zip(contract["check"], r["checks"], strict=True) if c["before"] == "fails"]
+        return self.show(tid) | {"failing_now": failing}
 
     def cancel(self, tid: int) -> None:
         with self._write() as db:
@@ -171,7 +174,7 @@ class Board:
             t = self._mine(db, tid, token)
             c = json.loads(t["contract"])
             if git(self.repo, "rev-parse", f"{sha}^{{tree}}") == git(self.repo, "rev-parse", f"{t['base']}^{{tree}}"):
-                raise BoardError("This commit changes nothing. Commit your work first.")
+                raise BoardError(f"Commit {sha[:12]} changes nothing. Commit your work first, then give its hash. HEAD means the commit checked out in {self.repo}.")
             try:
                 git(self.repo, "merge-base", "--is-ancestor", t["base"], sha)
             except GitError as e:

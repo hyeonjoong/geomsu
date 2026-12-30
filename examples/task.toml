@@ -2,7 +2,8 @@ title = "Reject negative amounts"
 details = "parse_amount('-3') should raise ValueError. Everything else stays as it is."
 
 # Files the worker may not change. The desk restores them before checking.
-protect = ["tests/", "conftest.py", "pyproject.toml"]
+# A file that does not exist yet can be listed too: then nobody can add it.
+protect = ["tests/", "conftest.py", "pytest.ini", "pyproject.toml"]
 
 # How many times a worker may hand in work (default 5).
 attempts = 5

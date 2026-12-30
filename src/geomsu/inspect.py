@@ -16,6 +16,7 @@ from pathlib import Path
 
 KEEP_ENV = ("PATH", "LANG", "LC_ALL", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR", "NUMBER_OF_PROCESSORS")
 TAIL = 4000
+MAX_OUTPUT = 100_000_000
 
 
 class GitError(RuntimeError):
@@ -57,9 +58,11 @@ def fresh_copy(repo, commit: str):
         shutil.rmtree(top, onexc=_writable) if sys.version_info >= (3, 12) else shutil.rmtree(top, onerror=_writable)
 
 
-def _tracked(work, rev: str, patterns: list[str]) -> set[str]:
+def _tracked(work, rev: str, patterns: list[str], fold: bool = False) -> set[str]:
     out = git(work, "-c", "core.quotepath=off", "ls-tree", "-r", "-z", "--name-only", rev)
     names = [n for n in out.split("\0") if n]
+    if fold:
+        return {n for n in names if any(_match(n.casefold(), p.casefold()) for p in patterns)}
     return {n for n in names if any(_match(n, p) for p in patterns)}
 
 
@@ -78,13 +81,18 @@ def restore(work: Path, base: str, commit: str, patterns: list[str]) -> list[str
     """Put protected files back to how they were at the base. Returns the ones that had been changed."""
     if not patterns:
         return []
-    before, after = _tracked(work, base, patterns), _tracked(work, commit, patterns)
+    # Where the disk ignores case (macOS, Windows), Tests/conftest.py lands in tests/ and must count as protected.
+    fold = git(work, "config", "--type=bool", "--default", "false", "--get", "core.ignorecase") == "true"
+    before, after = _tracked(work, base, patterns, fold), _tracked(work, commit, patterns, fold)
     changed = set(git(work, "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "-z", base, commit).split("\0")) & (before | after)
-    for name in sorted(changed):
-        if name in before:
+    added = changed - before
+    for name in added:
+        if (work / name).is_symlink() or (work / name).is_file():
+            (work / name).unlink()
+    overwritten = {name.casefold() for name in added} if fold else set()
+    for name in sorted(before):
+        if name in changed or name.casefold() in overwritten:
             git(work, "checkout", "--quiet", base, "--", f":(literal){name}")
-        else:
-            (work / name).unlink(missing_ok=True)
     return sorted(changed)
 
 
@@ -113,6 +121,9 @@ def lay(work: Path, files: dict[str, str]) -> None:
 def environment(work: Path, allow: list[str]) -> dict[str, str]:
     env = {k: os.environ[k] for k in (*KEEP_ENV, *allow) if k in os.environ}
     home = str(work.parent / "home")
+    # Without this, a project installed with "pip install -e" would be imported from its own folder and not from the copy.
+    paths = [str(work)] + ([str(work / "src")] if any(work.glob("src/*/__init__.py")) else [])
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [*paths, env.get("PYTHONPATH")]))
     return env | {"HOME": home, "USERPROFILE": home, "CI": "1", "PYTHONDONTWRITEBYTECODE": "1", "GIT_TERMINAL_PROMPT": "0"}
 
 
@@ -122,10 +133,17 @@ def execute(command: str, work: Path, env: dict, timeout: int) -> dict:
     group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     with tempfile.TemporaryFile() as out:
         p = subprocess.Popen(command, shell=True, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **group)
+        code = note = None
         try:
-            code, note = p.wait(timeout), None
-        except subprocess.TimeoutExpired:
-            code, note = None, f"stopped after {timeout} s"
+            while code is None and note is None:
+                left = start + timeout - time.monotonic()
+                try:
+                    code = p.wait(max(0.0, min(0.2, left)))
+                except subprocess.TimeoutExpired:
+                    if os.fstat(out.fileno()).st_size > MAX_OUTPUT:
+                        note = f"stopped after printing more than {MAX_OUTPUT // 1_000_000} MB"
+                    elif left <= 0.2:
+                        note = f"stopped after {timeout} s"
         finally:
             _stop(p)
         size = out.seek(0, os.SEEK_END)

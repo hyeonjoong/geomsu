@@ -20,10 +20,12 @@ Run this inside your repository to get a contract to edit:
 geomsu example > task.toml
 ```
 
+A fuller contract looks like this:
+
 ```toml
 title = "Reject negative amounts"
 details = "parse_amount('-3') should raise ValueError. Everything else stays as it is."
-protect = ["tests/", "conftest.py", "pyproject.toml"]
+protect = ["tests/", "conftest.py", "pytest.ini", "pyproject.toml"]
 attach = "../hidden-tests"        # optional files only you have
 
 [[check]]
@@ -37,15 +39,17 @@ hidden = true
 
 [[check]]
 name = "existing tests"
-run = "python -m pytest -q tests"
+run = "python -m pytest -q tests --ignore=tests/test_negative.py"
 before = "passes"
 ```
+
+The desk sees commits, not your folder. Here `tests/test_negative.py` is yours, so write it and commit it before you post: workers cannot add files to a protected folder.
 
 ```bash
 geomsu post task.toml
 ```
 
-Posting runs every check on the starting commit first. If a check that should show new work already passes, the contract is refused: it could not have told done from not done. The same goes for a guard that already fails, or a command that does not exist.
+Posting runs every check on the starting commit first. If a check that should show new work already passes, the contract is refused: it could not have told done from not done. The same goes for a guard that already fails, or a command that does not exist. The rest is shown with the reason it fails now. Read it: a test you forgot to commit fails too, and no worker could make it pass.
 
 Give the board to your agents. For Claude Code:
 
@@ -63,6 +67,7 @@ Then tell an agent: "Take a task from the geomsu board and finish it in your own
 | Left a needed file uncommitted | The fresh copy does not have it, so the check fails |
 | Hardcoded the visible examples | Hidden checks fail. The worker learns how many passed, not which or why |
 | Made a check hang | It and everything it started are stopped at the time limit |
+| Made a check print without end | It is stopped after 100 MB |
 | Got lucky with a flaky test | `repeat = 5` requires five passes out of five |
 | Prepared state in one check for the next | Each check gets its own fresh copy |
 | Submitted an empty commit | Refused without using an attempt |
@@ -86,8 +91,10 @@ As a first real test, three Claude Haiku agents each took the same task (parse d
 
 - A fresh copy is not a sandbox. Checks run code written by the worker, under your account, with network access. Only a short list of environment variables is passed on (name others in `env`), and HOME is an empty folder. Run the desk in a container if you do not trust the workers.
 - An agent with a shell on the same account could edit the board's database or read an attached folder on your disk. The hash chain shows careless edits, not a determined forger. Keep hidden tests outside the repository and out of the agent's reach.
-- Protect the files that steer your test runner too, such as `conftest.py` and `pyproject.toml`. Otherwise a worker can switch tests off.
+- Protect the files that steer your test runner too, such as `conftest.py`, `pytest.ini` and `pyproject.toml`, even those that do not exist yet. Otherwise a worker can switch tests off.
 - Passing the checks means the checks passed. A thin contract accepts thin work.
+- Python checks import your project from the copy, even if it is installed with `pip install -e`, when the packages are at the top of the repository or in `src/`. For packages elsewhere, set the path in the check. Do not use `pip install -e` as `setup`: it would point your own environment at a folder that is deleted afterwards.
+- Hidden checks share attached files with the visible ones. Code written by a worker could print them in the output of a visible check.
 - Submodules and Git LFS files are not fetched.
 
 ## Development

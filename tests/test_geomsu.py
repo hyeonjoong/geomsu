@@ -321,6 +321,7 @@ def test_mcp(repo):
             t = await call("post_task", contract={"title": "Reject negatives", "check": [{"name": "new", "run": NEW}]})
             assert t["state"] == "open"
             assert "already passes" in (await call("post_task", contract={"title": "Nothing", "check": [{"name": "old", "run": OLD}]}))["refused"]
+            assert "does not work over MCP" in (await call("post_task", contract={"title": "With files", "attach": "x", "check": [{"name": "new", "run": NEW}]}))["refused"]
             k = (await call("claim_task", task=1, worker="agent"))["token"]
             assert (await call("submit_work", task=1, token=k, commit=commit(repo, money_py=GOOD)))["verdict"] == "accepted"
             assert len((await call("read_receipts", task=1))["receipts"]) == 1
@@ -333,3 +334,78 @@ def test_mcp(repo):
             assert {t.name for t in (await c.list_tools()).tools} == {"list_tasks", "read_task", "claim_task", "submit_work", "release_task"}
 
     asyncio.run(worker())
+
+
+def test_an_editable_install_is_not_tested_in_place_of_the_commit(repo, tmp_path, monkeypatch):
+    """What "pip install -e" does, in short: the working folder is on the path of every Python."""
+    (repo / "src" / "pkg").mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "pkg" / "__init__.py").write_text("x = 1\n", encoding="utf-8")
+    commit(repo)
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(f"import sys\nsys.path.append({str(repo / 'src')!r})\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    b = Board(repo)
+    b.post(contract(env=["PYTHONPATH"], check=[{"name": "two", "run": f"{PY} -c \"import pkg; print(pkg.x); assert pkg.x == 2\""}]))
+    k = b.claim(1, "w")["token"]
+    (repo / "src" / "pkg" / "__init__.py").write_text("x = 7\n", encoding="utf-8")
+    wrong = commit(repo)
+    (repo / "src" / "pkg" / "__init__.py").write_text("x = 2\n", encoding="utf-8")  # right, but not committed
+    r = b.submit(1, k, wrong)
+    assert r["verdict"] == "rejected" and "7" in r["checks"][0]["output"].splitlines()
+    right = commit(repo)
+    (repo / "src" / "pkg" / "__init__.py").write_text("x = 9\n", encoding="utf-8")
+    assert b.submit(1, k, right)["verdict"] == "accepted"
+
+
+def test_protected_folder_in_other_letter_case(repo):
+    """On macOS and Windows, Tests/new.py and Tests/more.py are written into tests/."""
+    if git(repo, "config", "--type=bool", "--default", "false", "core.ignorecase") != "true":
+        pytest.skip("this disk tells upper and lower case apart")
+    b = Board(repo)
+    look = f"{PY} -c \"import os, sys; sys.exit('more.py' not in os.listdir('tests'))\""
+    b.post(contract(check=[{"name": "alone", "run": look}, {"name": "old", "run": OLD, "before": "passes"}]))
+    k = b.claim(1, "w")["token"]
+    empty = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input="", capture_output=True, text=True, check=True).stdout.strip()
+    for name in ("Tests/more.py", "Tests/old.py"):
+        git(repo, "-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", f"100644,{empty},{name}")
+    git(repo, "commit", "-qm", "sneaky")
+    r = b.submit(1, k, "HEAD")
+    assert r["protected_files_changed"] == ["Tests/more.py", "Tests/old.py"]
+    assert [c["passed"] for c in r["checks"]] == [False, True]
+
+
+def test_protected_file_turned_into_a_folder(repo):
+    b = Board(repo)
+    b.post(contract(protect=["tests/new.py"]))
+    k = b.claim(1, "w")["token"]
+    (repo / "tests" / "new.py").unlink()
+    (repo / "tests" / "new.py").mkdir()
+    (repo / "tests" / "new.py" / "a.txt").write_text("x", encoding="utf-8")
+    r = b.submit(1, k, commit(repo, money_py=GOOD))
+    assert r["verdict"] == "accepted" and r["protected_files_changed"] == ["tests/new.py", "tests/new.py/a.txt"]
+
+
+def test_endless_output_is_stopped_before_it_fills_the_disk(tmp_path, monkeypatch):
+    import os
+
+    from geomsu import inspect as desk
+
+    monkeypatch.setattr(desk, "MAX_OUTPUT", 1_000_000)
+    r = desk.execute(f"{PY} -c \"while True: print('x' * 1000)\"", tmp_path, dict(os.environ), 60)
+    assert r["exit"] is None and r["note"] == "stopped after printing more than 1 MB" and r["seconds"] < 30
+
+
+def test_post_says_why_the_new_check_fails(repo, tmp_path, capsys):
+    f = tmp_path / "c.toml"
+    f.write_text(f"title = 'Forgotten test'\nprotect = ['tests/']\n[[check]]\nname = 'new'\nrun = '''{PY} tests/forgotten.py'''\n", encoding="utf-8-sig")
+    assert main(["--repo", str(repo), "post", str(f)]) == 0
+    out = capsys.readouterr().out
+    assert "forgot to commit" in out and "No such file or directory" in out
+
+
+def test_attach_must_be_a_path(tmp_path):
+    f = tmp_path / "c.toml"
+    f.write_text("title = 'Do a thing'\nattach = 5\n[[check]]\nname = 'a'\nrun = 'x'\n", encoding="utf-8")
+    with pytest.raises(ContractError, match="path of a folder"):
+        ct.load(f)
