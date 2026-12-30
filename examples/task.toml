@@ -1,0 +1,25 @@
+title = "Reject negative amounts"
+details = "parse_amount('-3') should raise ValueError. Everything else stays as it is."
+
+# Files the worker may not change. The desk restores them before checking.
+protect = ["tests/", "conftest.py", "pyproject.toml"]
+
+# How many times a worker may hand in work (default 5).
+attempts = 5
+
+# Runs once in each fresh copy before a check. Leave it out if you need nothing.
+# setup = "npm ci"
+
+# A folder with files only you have, such as hidden tests. They are laid over the copy.
+# attach = "../hidden-tests"
+
+# Must fail now and pass when the work is done.
+[[check]]
+name = "negative amounts are rejected"
+run = "python -c \"import money; money.parse_amount('-3')\" 2>&1 | grep -q ValueError"
+
+# Must pass now and still pass afterwards.
+[[check]]
+name = "existing tests"
+run = "python -m pytest -q"
+before = "passes"
